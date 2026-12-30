@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chart table</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Besley:ital,wght@0,400..900;1,400..900&family=La+Belle+Aurore&display=swap">
+<link rel="stylesheet" href="../css/ui.css" id="log-book">
+<link rel="stylesheet" href="../css/table.css">
+<style>html, body { margin: 0; height: 100%; background: #061a1b; color: #f6f0e2; font: 17px Besley, Georgia, serif; overflow: hidden; } #table { position: fixed; inset: 0; } #log { padding: 24px; }</style>
+</head>
+<body>
+<p id="log">The table is shut. <button id="again">Open it again</button></p>
+<div id="table"></div>
+<script type="module">
+// The chart table by itself. ?chart=first|rich|shut|blank, ?kept=3 (nights 1 to 3), ?library=none|empty|full, ?drawer,
+// ?as=plain+large+still (settings the log book would be wearing), ?bare (without the log book's stylesheet)
+import { createTable } from '../js/table/table.js';
+import { BLANK, FIRST, decode, encode, toNight } from '../js/table/model.js';
+import { addMark, setTitle, setTraffic, setWeather, stonesAlong } from '../js/table/chart.js';
+window.__ready = false;
+const ask = new URLSearchParams(location.search);
+if (ask.has('bare')) document.getElementById('log-book').remove();
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const draw = (chart, marks) => marks.reduce((c, m, i) => addMark(c, m.line ? { kind: m.kind, at: stonesAlong(m.kind, m.line, i, 60) } : m) || c, chart);
+const rich = setTraffic(setWeather(draw(setTitle(BLANK, 'As bad as I can make it'), [
+  { kind: 'reef', line: [[-34, 108], [-28, 118], [-18, 125], [-4, 127]] }, { kind: 'stack', x: -20, y: 62, r: 5 },
+  { kind: 'reef', line: [[24, 124], [34, 118], [38, 110]] }, { kind: 'shoal', line: [[52, 130], [62, 124], [68, 115]] },
+  { kind: 'wreck', x: -48, y: 104 }, { kind: 'current', x: 4, y: 150, r: 24, dir: 1.9, speed: 1.6 }, { kind: 'whirl', x: -64, y: 140, r: 19 },
+  { kind: 'fog', x: 30, y: 50, r: 24 }, { kind: 'fire', x: 80, y: 107 }, { kind: 'stack', x: 26, y: 72, r: 3.5 }, { kind: 'current', x: -52, y: 40, r: 20, dir: 0.4, speed: 0.9 },
+]), { dir: 13, wind: 4, sea: 4, sky: 1, rain: true, ice: true, creature: true }), { pace: 2, kinds: ['smack', 'brig', 'steamer', 'whaler', 'liner'], length: 2 });
+const shut = draw(setTitle(BLANK, 'Nobody gets in'), [{ kind: 'reef', line: [[40, 40], [34, 60], [36, 90], [40, 104]] }, { kind: 'reef', line: [[30, 30], [34, 44], [40, 58]] }, { kind: 'reef', line: [[38, 100], [52, 112], [66, 118], [80, 120]] }, { kind: 'shoal', line: [[38, 34], [50, 24], [64, 18], [80, 14]] }]);
+const charts = { first: FIRST, rich, shut, blank: BLANK };
+let rows = ask.get('library') === 'empty' ? [] : [
+  { name: 'Ailsa', title: 'x', code: encode(rich), you: false }, { name: 'A very long name that somebody typed to see what it would do to the page', title: '<b>bold</b>', code: encode(setTitle(FIRST, '<img src=x onerror=1>')), you: false },
+  { name: '', title: 'no', code: 'ML1-nonsense', you: false }, { name: 'You', title: 'mine', code: encode(shut), you: true },
+];
+const library = ask.get('library') === 'none' ? null : {
+  async read() { await wait(60); return rows; },
+  async pin(title, code) { await wait(60); rows = [{ name: 'You', title, code, you: true }, ...rows.filter((r) => !r.you)]; return rows; },
+};
+const shown = document.getElementById('table'), sounds = [];
+let played = null;
+const table = createTable(shown, { library, onSound: (name) => sounds.push(name), onPlay: async (night) => { played = night; await wait(460); table.close(); }, onClose: () => table.close() });
+const kept = Array.from({ length: Number(ask.get('kept') ?? 12) }, (_, i) => i + 1);
+const open = (chart) => table.open({ kept, chart });
+document.getElementById('again').onclick = () => open();
+if (ask.has('as')) document.body.append(Object.assign(document.createElement('div'), { className: `ui ${ask.get('as')}` }));
+window.dev = { table, open, charts, sounds, encode, decode, toNight, get played() { return played; } };
+await open(charts[ask.get('chart')]);
+if (ask.has('drawer')) { document.querySelector('.ct-open').click(); await wait(500); }
+window.__ready = true;
+</script>
+</body>
+</html>

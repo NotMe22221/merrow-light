@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Merrow Light: models</title>
+<!--
+  Turntable and contact sheet for js/models. Everything is a URL parameter:
+    model=smack        what to show: a ship kind, or lighthouse rock land stack reef shoal wreck village pier ice buoy
+                       wrecker creature pennant square swallowtail chart (a whole night). Commas for several.
+    all=1  set=ships|shore|small   contact sheets
+    seed=1  seeds=1,2,3            variations side by side
+    views=30:15,200:45             camera bearings and heights in degrees, one cell each (or angle= and height=)
+    mode=night|neutral|solid|albedo|normal|back    solid = the renderer's own materials and lamp; back = inside faces in magenta
+    night=4                        whose coast, 1 to 12, or mock
+    zoom=1  look=x,y,z  px=6       px: draw at game scale, this many pixels to a unit
+    snow=1  lit=1  sea=1  spin=1  cols=4  check=1 (count visible inside faces from 26 directions)
+    burn=1  at=x,y                 solid: how bright the lamp burns, and where on the sea a ship lies
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1718; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #labels span { position: absolute; font: 12px/1.3 ui-monospace, monospace; color: #9fb7b0; padding: 6px 8px; pointer-events: none; white-space: pre; }
+  .neutral #labels span { color: #2c3a3a; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script></head>
+<body><canvas id="c"></canvas><div id="labels"></div>
+<script type="module">
+window.__ready = false;
+import * as THREE from 'three';
+import * as models from '../js/models/index.js';
+import { MOCK_NIGHT } from './mock.js';
+import { createField } from '../js/core/field.js';
+import { KINDS } from '../js/content/shiptypes.js';
+import { NIGHTS } from '../js/content/nights.js';
+import { BEND_GLSL, bendDrop } from '../js/core/bend.js';
+import { hashString } from '../js/core/math.js';
+
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+const mode = q.get('mode') || 'night', snow = num('snow', 1), uLit = num('lit', 1);
+const night = q.get('night') === 'mock' ? MOCK_NIGHT : NIGHTS[num('night', 4) - 1], field = createField(night), mock = createField(MOCK_NIGHT);
+document.body.classList.toggle('neutral', mode === 'neutral');
+
+// --- What can be shown ---------------------------------------------------------------------------
+const FLAGS = ['pennant', 'square', 'swallowtail'];
+const SETS = {
+  ships: KINDS, small: [...FLAGS, 'ice', 'buoy', 'wrecker', 'creature'],
+  shore: ['lighthouse', 'rock', 'stack', 'reef', 'wreck', 'shoal', 'land', 'village', 'pier'],
+};
+const FLAG_OF = { pennant: '#ff6a4d', square: '#ffe3a0', swallowtail: '#a5d8ff' };
+const haven = (n) => night.havens.filter((h) => h.face && h.id !== 'sea')[n - 1] || MOCK_NIGHT.havens[n - 1];
+const as = (use, model) => model.parts.map((p) => ({ ...p, use })); // which of the renderer's materials a part gets in mode=solid
+const GROUND = { land: 'land', reef: 'awash', wreck: 'awash', shoal: 'awash', stack: 'stone', rock: 'stone' };
+const built3 = (h, f) => as(GROUND[h.kind], models.buildHazard(h, f));
+
+// parts, anchors, and `at`: the sim position of its middle, for models that are built where they stand.
+function make(name, seed) {
+  if (KINDS.includes(name)) { const m = models.buildShip(name, seed); return { ...m, parts: as(name === 'ghost' ? 'ghost' : 'hull', m) }; }
+  if (FLAGS.includes(name)) return { parts: as(name, models.buildFlag(name)), anchors: {} };
+  switch (name) {
+    case 'lighthouse': { // on its rock, as it is always seen
+      const m = models.buildLighthouse();
+      return { ...m, parts: [...as('tower', m), ...built3(field.hazards[0], field)], at: [0, 0] };
+    }
+    case 'rock': case 'stack': case 'reef': case 'wreck': case 'shoal': case 'land': {
+      const f = field.hazards.some((h) => h.kind === name) ? field : mock, all = f.hazards.filter((h) => h.kind === name), h = all[(seed - 1) % all.length];
+      return { parts: built3(h, f), anchors: {}, at: [h.cx, h.cy] };
+    }
+    case 'village': case 'pier': { // with the land they belong to; look is measured from the middle of the shore
+      const v = haven(seed), land = field.nearest(v.x + Math.sin(v.face) * 25, v.y + Math.cos(v.face) * 25, (h) => h.kind === 'land').hazard;
+      const parts = [...as('village', models.buildVillage(v, field, hashString(v.id))), ...as('works', models.buildPier(v))];
+      return { parts: q.get('bare') ? parts : [...parts, ...built3(land, field)], anchors: {}, at: [v.x + Math.sin(v.face) * 18, v.y + Math.cos(v.face) * 18], r: 24 };
+    }
+    case 'ice': return { parts: as('floes', models.buildIce(seed)), anchors: {} };
+    case 'buoy': { const m = models.buildBuoy(); return { ...m, parts: as('works', m) }; }
+    case 'wrecker': { const m = models.buildWrecker(seed); return { ...m, parts: as('works', m) }; }
+    case 'creature': { // the head, and the plate repeated down a slow curve
+      const { parts: [plate, head], anchors } = models.buildCreature(), line = [];
+      for (let i = 0; i < 12; i++) { const k = 1 - i * 0.062, g = plate.geometry.clone(); g.applyMatrix4(new THREE.Matrix4().makeRotationY(0.05 * i).scale(new THREE.Vector3(k, k, 1)).setPosition(0.09 * i * i, -0.05 * i, 1.4 + 3.4 * i)); line.push({ ...plate, geometry: g }); }
+      return { parts: as('awash', { parts: [head, ...line] }), anchors };
+    }
+    case 'chart': {
+      const parts = field.hazards.flatMap((h) => built3(h, field));
+      for (const v of night.havens) if (v.id !== 'sea') parts.push(...as('village', models.buildVillage(v, field, hashString(v.id))), ...as('works', models.buildPier(v)));
+      return { parts: [...parts, ...as('tower', models.buildLighthouse())], anchors: {}, at: [0, 85], r: 130 };
+    }
+    default: throw new Error(`No model called ${name}`);
+  }
+}
+
+// --- Light, close to the game's: weak cool moon behind-left, hard bone-white lamp from one side ----
+const COMMON = {
+  uSnow: { value: snow }, uLit: { value: uLit }, uMode: { value: ['night', 'neutral', 'albedo', 'normal', 'back'].indexOf(mode) }, uTime: { value: num('time', 0.6) },
+  uLamp: { value: new THREE.Vector3() }, uMoon: { value: new THREE.Vector3() }, uBend: { value: 0 },
+};
+const material = new THREE.ShaderMaterial({
+  uniforms: COMMON, vertexColors: true, side: THREE.DoubleSide,
+  vertexShader: BEND_GLSL + /* glsl */ `
+    attribute vec4 aux; attribute float win;
+    uniform float uTime, uBend;
+    varying vec3 vN, vC, vP; varying vec4 vA; varying float vW;
+    void main() {
+      vec3 p = position + normal * aux.z * 0.10 * sin(uTime * 6.0 + position.x * 2.6 + position.y * 1.7 + position.z * 2.1);
+      vN = normalize(mat3(modelMatrix) * normal); vC = color; vA = aux; vW = win;
+      vec4 w = modelMatrix * vec4(p, 1.0); vP = w.xyz;
+      w.y -= uBend * bendDrop(w.xz);
+      gl_Position = projectionMatrix * viewMatrix * w;
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform float uSnow, uLit; uniform int uMode; uniform vec3 uLamp, uMoon;
+    varying vec3 vN, vC, vP; varying vec4 vA; varying float vW;
+    vec3 tone(vec3 x) { return pow(clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0), vec3(1.0 / 2.2)); }
+    void main() {
+      vec3 n = normalize(vN), v = normalize(cameraPosition - vP);
+      if (uMode == 4) { gl_FragColor = gl_FrontFacing || vA.y < 0.01 ? vec4(vec3(0.25 + 0.3 * n.y + 0.2 * n.x), 1.0) : vec4(1.0, 0.0, 1.0, 1.0); return; }
+      if (!gl_FrontFacing) n = -n;
+      if (uMode == 3) { gl_FragColor = vec4(n * 0.5 + 0.5, 1.0); return; }
+      float lies = vA.w * smoothstep(0.5, 0.78, n.y) * uSnow;
+      vec3 alb = mix(vC, vec3(0.74, 0.82, 0.78), lies);
+      float glow = vA.x * (vW < 0.0 ? 1.0 : step(vW, uLit));
+      if (vW >= 0.0 && glow == 0.0) alb *= 0.05;
+      if (uMode == 2) { gl_FragColor = vec4(pow(alb, vec3(1.0 / 2.2)), 1.0); return; }
+      vec3 col;
+      if (uMode == 1) {
+        float key = max(dot(n, normalize(vec3(-0.5, 0.75, 0.55))), 0.0);
+        col = alb * (vec3(0.62, 0.68, 0.72) * (0.55 + 0.45 * n.y) + vec3(1.0, 0.95, 0.86) * key * 1.25) + vC * glow * 1.2;
+      } else {
+        float lamp = max(dot(n, uLamp), 0.0), moon = max(dot(n, uMoon), 0.0);
+        vec3 h = normalize(uLamp + v);
+        float spec = pow(max(dot(n, h), 0.0), mix(8.0, 70.0, vA.y)) * vA.y * (1.0 - lies) * step(0.0, dot(n, uLamp));
+        col = alb * (mix(vec3(0.010, 0.017, 0.016), vec3(0.035, 0.055, 0.055), n.y * 0.5 + 0.5) + vec3(0.16, 0.22, 0.24) * moon + vec3(1.0, 0.88, 0.66) * 1.9 * lamp);
+        col += vec3(1.0, 0.88, 0.66) * spec * 0.7 + vC * glow * 1.7;
+        col += vec3(0.05, 0.075, 0.075) * pow(1.0 - max(dot(n, v), 0.0), 3.0); // the rim light the art direction asks for
+      }
+      gl_FragColor = vec4(tone(col), 1.0);
+    }`,
+});
+const glassy = new THREE.MeshBasicMaterial({ color: mode === 'neutral' ? 0x9fc0bd : 0x7fa6a0, transparent: true, opacity: 0.16, depthWrite: false });
+const glowing = new THREE.MeshBasicMaterial({ vertexColors: true });
+const MATERIAL = { solid: material, glass: mode === 'back' ? null : glassy, glow: mode === 'neutral' || mode === 'back' ? material : glowing, line: material };
+
+// The renderer's materials, set as js/render uses them. Models then stand where they do in the game, on a rounded sea.
+const inPlace = mode === 'solid' || q.get('model') === 'chart';
+COMMON.uBend.value = inPlace ? 1 : 0;
+let rig = null, use = (p) => MATERIAL[p.material];
+if (mode === 'solid') {
+  const [{ createLightRig }, { createSolidMaterial, createGlassMaterial }] = await Promise.all([import('../js/render/lighting.glsl.js'), import('../js/render/solid.js')]);
+  rig = createLightRig(); rig.setOcc(field.occ); rig.uniforms.uSnow.value = snow; rig.uniforms.uTime.value = num('time', 0.6);
+  const hull = { wetLine: 0.7, uSelf: 1.5, uFlutter: 0.14, uEmit: 3.4, uGrain: 0.7, uRim: 1, uSnowK: 0.8 };
+  const OPTIONS = {
+    hull, ghost: { ...hull, uGhost: 1 }, stone: { wetLine: 3.4, uSelf: 14, uEmit: 2 }, land: { wetLine: 2.6, uSelf: 40, uEmit: 2, uSnowTone: 0.52 }, awash: { wetLine: 2.4, uSelf: 1.5, uSnowK: 0.25 },
+    tower: { uSelf: 60, uGrain: 0.55, uEmit: 2.6 }, works: { wetLine: 1.3, uSelf: 2, uEmit: 3 }, floes: { uSelf: 1, uGrain: 0.45, uSnowK: 1.3 }, village: { windows: true, uSelf: 40, uEmit: 3.6, uLit },
+  };
+  for (const f of FLAGS) OPTIONS[f] = { uFlutter: 0.5, uTint: new THREE.Color(FLAG_OF[f]), uGrain: 0.3, side: THREE.DoubleSide };
+  const made = {}, glass = createGlassMaterial(rig);
+  use = (p) => (p.material === 'glass' ? glass : p.material === 'glow' ? glowing : (made[p.use] ||= createSolidMaterial(rig, { ...OPTIONS[p.use], display: true })));
+}
+const ocean = new THREE.ShaderMaterial({
+  uniforms: { ...COMMON, uCol: { value: new THREE.Color(mode === 'neutral' ? 0x9db7b3 : 0x061d1e) } },
+  vertexShader: BEND_GLSL + 'uniform float uBend; void main() { vec4 w = modelMatrix * vec4(position, 1.0); w.y -= uBend * bendDrop(w.xz); gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: 'uniform vec3 uCol; void main() { gl_FragColor = vec4(pow(uCol, vec3(1.0 / 2.2)), 1.0); }',
+});
+
+// --- Cells -----------------------------------------------------------------------------------------
+const names = q.get('all') ? Object.values(SETS).flat() : q.get('set') ? SETS[q.get('set')] : (q.get('model') || 'smack').split(',');
+const seeds = (q.get('seeds') || q.get('seed') || '1').split(',').map(Number);
+const views = (q.get('views') || `${num('angle', 40)}:${num('height', 18)}`).split(',').map((v) => v.split(':').map(Number));
+const cells = names.flatMap((name) => seeds.flatMap((seed) => views.map((view) => ({ name, seed, view }))));
+const built = new Map();
+let totalMs = 0;
+for (const c of cells) {
+  const key = `${c.name}/${c.seed}`;
+  if (!built.has(key)) {
+    const t0 = performance.now(), model = make(c.name, c.seed), ms = performance.now() - t0;
+    const group = new THREE.Group();
+    let tris = 0;
+    for (const p of model.parts) {
+      const g = p.geometry, m = use(p);
+      tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
+      if (!g.attributes.win) g.setAttribute('win', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(-1), 1));
+      if (m) group.add(new THREE.Mesh(g, m));
+    }
+    // Where its middle is in the scene: at the origin, or where it stands in the game.
+    const [x, y] = model.at || (q.get('at') || '26,44').split(',').map(Number), origin = inPlace ? new THREE.Vector3(x, 0, -y) : new THREE.Vector3();
+    if (!model.at) group.position.copy(origin);
+    else if (!inPlace) group.position.set(-x, 0, y);
+    const box = new THREE.Box3().setFromObject(group), ball = new THREE.Sphere();
+    box.min.y = Math.max(0, box.min.y); box.getBoundingSphere(ball);
+    if (FLAGS.includes(c.name)) new THREE.Box3().setFromObject(group).getBoundingSphere(ball);
+    if (model.r) ball.set(origin.clone().setY(model.r * 0.1), model.r);
+    const scene = new THREE.Scene();
+    scene.add(group);
+    if (num('sea', 1) && mode !== 'back' && !FLAGS.includes(c.name)) {
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(ball.radius * 12, ball.radius * 12, 60, 60), ocean);
+      water.rotation.x = -Math.PI / 2; water.position.copy(origin); water.frustumCulled = false; scene.add(water);
+    }
+    for (const [k, a] of Object.entries(q.get('anchors') ? model.anchors : {})) for (const p of Array.isArray(a?.[0]) ? a : a ? [a] : []) {
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(ball.radius * 0.012), new THREE.MeshBasicMaterial({ color: k === 'flag' ? 0x44ff66 : 0xff4444, depthTest: false })); dot.position.set(...p); group.add(dot);
+    }
+    built.set(key, { scene, ball, origin, tris, ms });
+    totalMs += ms;
+    console.log(`${key}: ${tris} triangles, ${ms.toFixed(1)} ms, ${model.parts.map((p) => p.name).join(' ')}`);
+  }
+}
+console.log(`built in ${totalMs.toFixed(0)} ms`);
+
+const renderer = new THREE.WebGLRenderer({ canvas: c, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.autoClear = false;
+const camera = new THREE.PerspectiveCamera(24, 1, 0.5, 4000), look = (q.get('look') || '').split(',').map(Number);
+const cols = num('cols', Math.ceil(Math.sqrt((cells.length * innerWidth) / innerHeight / 1.35))), rows = Math.ceil(cells.length / cols);
+
+function aim(cell, angle, w, h) {
+  const { ball, origin } = built.get(`${cell.name}/${cell.seed}`), t = (angle * Math.PI) / 180, e = (cell.view[1] * Math.PI) / 180;
+  const at = look.length === 3 ? new THREE.Vector3(...look).add(origin) : ball.center.clone(), px = num('px', 0), half = Math.tan((camera.fov * Math.PI) / 360);
+  const d = px ? h / px / 2 / half : (ball.radius * 1.02) / Math.sin(Math.atan(half * Math.min(1, w / h))) / num('zoom', 1);
+  if (inPlace) at.y -= bendDrop(at.x, at.z);
+  const dir = new THREE.Vector3(Math.sin(t) * Math.cos(e), Math.sin(e), Math.cos(t) * Math.cos(e));
+  camera.position.copy(at).addScaledVector(dir, d);
+  camera.near = d / 60; camera.far = d + ball.radius * 14; camera.aspect = w / h;
+  camera.lookAt(at); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  const side = (num('lamp', 62) * Math.PI) / 180 + t; // the lamp stands to the right of the viewer, the moon behind-left
+  COMMON.uLamp.value.set(Math.sin(side) * 0.93, 0.36, Math.cos(side) * 0.93).normalize();
+  COMMON.uMoon.value.set(Math.sin(t - 2.3), 0.9, Math.cos(t - 2.3)).normalize();
+  rig?.aimLamp(origin.x || 40, -origin.z || 60, num('burn', 1));
+}
+
+function draw(time) {
+  renderer.setSize(innerWidth, innerHeight, false);
+  renderer.setScissorTest(false);
+  renderer.setClearColor(mode === 'neutral' ? 0xb9cbc8 : 0x0b1a1b); renderer.clear();
+  renderer.setScissorTest(true);
+  const w = innerWidth / cols, h = innerHeight / rows;
+  cells.forEach((cell, i) => {
+    const x = (i % cols) * w, y = innerHeight - (Math.floor(i / cols) + 1) * h;
+    renderer.setViewport(x, y, w, h); renderer.setScissor(x, y, w, h);
+    aim(cell, cell.view[0] + (num('spin', 0) ? time * 24 : 0), w, h);
+    renderer.render(built.get(`${cell.name}/${cell.seed}`).scene, camera);
+  });
+}
+
+labels.replaceChildren(...(q.get('labels') === '0' ? [] : cells).map((cell, i) => {
+  const s = document.createElement('span'), b = built.get(`${cell.name}/${cell.seed}`);
+  s.textContent = `${cell.name} ${cell.seed}  ${b.tris} tri`;
+  s.style.left = `${((i % cols) * 100) / cols}%`; s.style.top = `${(Math.floor(i / cols) * 100) / rows}%`;
+  return s;
+}));
+
+// Count pixels that show the inside of a face, from all round and above.
+function check() {
+  const size = 220, target = new THREE.WebGLRenderTarget(size, size), px = new Uint8Array(size * size * 4), out = {};
+  renderer.setScissorTest(false);
+  for (const cell of cells) {
+    const key = `${cell.name}/${cell.seed}`;
+    if (out[key] !== undefined) continue;
+    let worst = 0, at = '';
+    for (const height of [4, 22, 48, 80]) for (let a = 0; a < 360; a += height === 80 ? 90 : 45) {
+      aim({ ...cell, view: [a, height] }, a, size, size);
+      renderer.setRenderTarget(target); renderer.setClearColor(0x000000); renderer.clear();
+      renderer.render(built.get(key).scene, camera);
+      renderer.readRenderTargetPixels(target, 0, 0, size, size, px);
+      let bad = 0;
+      for (let i = 0; i < px.length; i += 4) if (px[i] > 200 && px[i + 1] < 40 && px[i + 2] > 200) bad++;
+      if (bad > worst) { worst = bad; at = `${a}:${height}`; }
+    }
+    out[key] = worst;
+    console.log(`inside faces ${key}: ${worst}${worst ? ` at ${at}` : ''}`);
+  }
+  renderer.setRenderTarget(null);
+}
+
+if (q.get('check')) check();
+draw(0);
+window.__ready = true;
+if (num('spin', 0)) { const t0 = performance.now(); (function loop() { const t = (performance.now() - t0) / 1000; COMMON.uTime.value = t; draw(t); requestAnimationFrame(loop); })(); }
+addEventListener('resize', () => draw(0));
+</script></body></html>

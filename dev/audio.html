@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<!-- The sound board: every scene, effect, weather and interface sound of js/audio, by hand, for somebody with ears.
+     Drag on the sea to paint the glow. Click it to choose where the next effect happens.
+     "Keep the watch" plays a real night (the real simulation, with a bot at the lamp) so that the whole mix can be judged. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Merrow Light: sound board</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Besley:wght@400;600&display=swap">
+<style>
+  :root { --sea: #04181a; --deep: #0a2a2c; --bone: #f6f0e2; --dim: #a9b8b0; --jade: #a9f5d6; --red: #e0432d; --line: rgb(246 240 226 / .2); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--sea); color: var(--bone); font: 15px/1.4 Besley, Rockwell, Georgia, serif; display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 28px; padding: 24px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+  p { margin: 0 0 12px; color: var(--dim); }
+  aside { position: sticky; top: 24px; align-self: start; }
+  main { display: grid; gap: 22px; align-content: start; }
+  canvas { display: block; width: 100%; aspect-ratio: 1; background: var(--deep); border: 1px solid var(--line); border-radius: 4px; touch-action: none; cursor: crosshair; }
+  button, select { font: inherit; color: var(--bone); background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 6px 11px; min-height: 36px; cursor: pointer; }
+  select { background: var(--sea); }
+  button:hover { border-color: var(--bone); }
+  button:active, button.on { background: var(--jade); border-color: var(--jade); color: #04181a; }
+  :focus-visible { outline: 2px solid var(--jade); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .dials { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 22px; }
+  .dial { display: grid; grid-template-columns: 88px 1fr 34px; gap: 8px; align-items: center; min-height: 28px; }
+  .dial output { color: var(--dim); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--jade); }
+  label.tick { display: inline-flex; gap: 6px; align-items: center; min-height: 36px; margin-right: 10px; }
+  input[type=checkbox] { accent-color: var(--jade); width: 17px; height: 17px; margin: 0; }
+  .keys { display: flex; height: 120px; position: relative; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .keys button { flex: 1; border-radius: 0 0 4px 4px; padding: 0 0 8px; background: #efe7d3; color: #16232b; border-color: #16232b; display: flex; align-items: end; justify-content: center; }
+  .keys button.black { flex: 0 0 5.6%; margin: 0 -2.8%; height: 62%; z-index: 1; background: #16232b; color: var(--bone); }
+  .keys button.on { background: var(--jade); color: #04181a; }
+  #meter { height: 8px; background: var(--deep); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; margin: 10px 0 6px; }
+  #meter i { display: block; height: 100%; background: var(--jade); transform-origin: left; transform: scaleX(0); }
+  #said { min-height: 42px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  @media (max-width: 820px) { body { grid-template-columns: 1fr; padding: 16px; } aside { position: static; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Merrow Light, by ear</h1>
+  <p>Touch anything to begin. Drag on the sea to paint the glow; click it to say where the next sound happens.</p>
+  <canvas id="sea" aria-label="The sea, looking north from the rock"></canvas>
+  <div id="meter"><i></i></div>
+  <div id="said"></div>
+  <h2>The keeper's own volumes</h2>
+  <div id="mixer"></div>
+  <div class="row"><label class="tick"><input type="checkbox" id="duck"> Pause menu</label><label class="tick"><input type="checkbox" id="hide"> Hidden tab</label></div>
+</aside>
+<main id="board"></main>
+
+<script type="module">
+import { createAudio } from '../js/audio/audio.js';
+import { createSim } from '../js/sim/sim.js';
+import { createBot } from '../js/sim/bot.js';
+import { createReel, filmLength, pacing } from '../js/game/film.js';
+import { resolveArrivals } from '../js/game/arrivals.js';
+import { NIGHTS } from '../js/content/nights.js';
+import { loadoutFor } from '../js/content/tasks.js';
+import { SHIP_TYPES } from '../js/content/shiptypes.js';
+import { clamp, damp, headingOf } from '../js/core/math.js';
+
+const audio = createAudio(), $ = (id) => document.getElementById(id), board = $('board');
+const make = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const section = (title, ...kids) => { board.append(make('section', {}, make('h2', { textContent: title }), ...kids)); };
+const button = (text, onclick) => make('button', { type: 'button', textContent: text, onclick });
+const row = (...kids) => make('div', { className: 'row' }, ...kids);
+const dial = (name, value, set, max = 1) => {
+  const out = make('output', { textContent: value.toFixed(2) }), input = make('input', { type: 'range', min: 0, max, step: 0.01, value, ariaLabel: name, oninput: () => { out.textContent = Number(input.value).toFixed(2); set(Number(input.value)); } });
+  return Object.assign(make('label', { className: 'dial' }, name, input, out), { put: (v) => { input.value = v; out.textContent = Number(v).toFixed(2); } });
+};
+const tick = (text, set, checked = false) => make('label', { className: 'tick' }, make('input', { type: 'checkbox', checked, onchange: (e) => set(e.target.checked) }), text);
+
+for (const type of ['pointerdown', 'keydown', 'touchend']) addEventListener(type, () => audio.unlock(), { capture: true });
+
+// ---- A sea that holds still, for trying things in ---------------------------------------------------------------------------------
+const KINDS = ['smack', 'cutter', 'whaler', 'barge', 'brig', 'steamer', 'liner', 'lugger', 'ghost'];
+const calm = { sea: 0.25, windDir: 0.6, windSpeed: 0.2, fog: 0, rain: 0, snow: 0, gust: 0, lightning: 0 };
+const here = { x: 20, y: 70 }, set = { night: 2, ships: 3, danger: 0, boat: false, burn: 0, creature: false };
+let still = null, live = null, film = null; // live: a night kept by the bot. film: the same night again
+function rest(n = set.night) {
+  const night = resolveArrivals(NIGHTS[n - 1]);
+  still = {
+    t: 0, clock: 0.3, duration: 200, phase: 'night', night, weather: { ...calm, ...night.weather, gust: 0, lightning: 0 },
+    lamp: { x: 0, y: 0, bearing: 0, range: 80, burn: 0, pressure: 1, starved: false, aim: { x: 0, y: 80 }, pool: { x: 0, y: 80 } },
+    strokes: [], ships: [], whirls: [], wreckers: [], ice: [], banks: [], currents: [], creature: null, tally: { home: 4 }, horn: { level: 1 }, rockets: { left: 1 }, finale: null,
+  };
+  live = film = null;
+  people();
+}
+function people() {
+  const at = [[-20, 55], [25, 62], [-45, 90], [10, 45], [40, 82], [-35, 104], [0, 124], [62, 52], [12, 112]];
+  still.ships = KINDS.map((kind, i) => ({ id: kind, kind, x: at[i][0], y: at[i][1], mode: i < set.ships ? 'follow' : 'gone', danger: i ? 0 : set.danger, fade: 1, lit: 1, dark: !!SHIP_TYPES[kind].dark, ghost: kind === 'ghost', len: 8, cold: 0 }));
+  still.ships.push({ id: 'boat', kind: 'lifeboat', x: 16, y: 38, mode: set.boat ? 'follow' : 'gone', danger: 0, fade: 1, lit: 1, cold: 0.3, len: 3 });
+  still.creature = set.creature ? { x: 6, y: 26, speed: 0, depth: 0.4, mode: 'called', call: 0, hurt: 0, segs: [] } : null;
+}
+const state = () => (film || live)?.sim.state || still;
+const event = (type, more = {}) => audio.event({ type, t: state().t, ...more });
+
+// Runs one real night. A night left in `reel` can be shown again as the film.
+let reel = null;
+function keepWatch() {
+  const night = resolveArrivals(NIGHTS[set.night - 1]), loadout = loadoutFor({ levels: {}, placesRead: [] }, set.night);
+  const sim = createSim({ night, loadout, seed: night.seed, difficulty: 'steady' });
+  return { night, loadout, sim, bot: createBot({ skill: 0.85, seed: 5 }) };
+}
+function showFilm() {
+  const first = keepWatch(), step = 1 / 60;
+  reel = createReel();
+  while (!first.sim.state.done && first.sim.state.t < 400) { const inp = first.bot.think(first.sim.state, step); reel.add(step, inp); first.sim.step(step, inp); for (const ev of first.sim.events.splice(0)) reel.event(ev); }
+  const { night, loadout } = first, long = filmLength(reel);
+  live = null;
+  film = { sim: createSim({ night, loadout, seed: night.seed, difficulty: 'steady' }), long, nightAt: pacing(reel), at: 0, i: 0 };
+  audio.scene('film', { night: night.id, look: night.look, seconds: long + 3 });
+}
+
+// ---- The board ------------------------------------------------------------------------------------------------------------------------
+const go = (name, data = {}) => () => { rest(); audio.scene(name, { night: set.night, look: NIGHTS[set.night - 1].look, ...data }); };
+const which = make('select', { ariaLabel: 'Which night' }, ...NIGHTS.map((n) => make('option', { value: n.id, textContent: `${n.id}. ${n.title} (${n.look})` })));
+which.value = set.night;
+which.onchange = () => { set.night = Number(which.value); rest(); for (const [k, d] of Object.entries(sky)) d.put(still.weather[k]); };
+section('A whole night', row(which, button('Read the log (dusk)', go('dusk')), button('Keep the watch', () => { rest(); live = keepWatch(); audio.scene('watch', { night: live.night.id, look: live.night.look, kind: 'campaign' }); }), button('See it again (film)', showFilm)));
+section('Scenes, on a sea that holds still', row(
+  button('title', go('title')), button('title, once it is free', go('title', { free: true })), button('title, back from the ledger', go('title', { again: true })), button('title, with a visitor', () => { go('title')(); setTimeout(() => audio.event({ type: 'creature:surface', x: 11, y: -34 }), 6000); }), button('watch', go('watch')), button('storm', go('storm')), button('dawn, all home', go('dawn', { clean: true, failed: false })), button('dawn, one lost', go('dawn', { clean: false, failed: false })), button('dawn, failed', go('dawn', { clean: false, failed: true })),
+  button('day', go('day')), button('ledger', go('ledger')), button('ending', () => { rest(); audio.scene('ending'); }), button('ending, after the film', go('ending', { again: true }))));
+
+const sky = {};
+for (const [k, name] of [['sea', 'Sea'], ['windSpeed', 'Wind'], ['rain', 'Rain'], ['fog', 'Fog'], ['snow', 'Snow']]) sky[k] = dial(name, 0, (v) => { still.weather[k] = v; });
+section('Weather and company (in the watch)', make('div', { className: 'dials' }, ...Object.values(sky),
+  dial('Ships out', 0.33, (v) => { set.ships = Math.round(v * 9); people(); }), dial('Danger', 0, (v) => { set.danger = v; people(); }), dial('The clock', 0.3, (v) => { still.clock = v; }),
+  dial('Lamp', 0, (v) => { set.burn = v; }), dial('Pressure', 1, (v) => { still.lamp.pressure = v; })),
+  row(tick('Lifeboat rowing', (on) => { set.boat = on; people(); }), tick('Ice', (on) => { still.ice = on ? [{ id: 'i0', x: -30, y: 70 }, { id: 'i1', x: 44, y: 90 }] : []; }), tick('The race', (on) => { still.whirls = on ? [{ x: 30, y: 120, r: 22, strength: 1 }] : []; }),
+    tick('A false light', (on) => { still.wreckers = on ? [{ id: 'w', x: 88, y: 58, lit: 1, fear: 0 }] : []; }), tick('Something against the rock', (on) => { set.creature = on; people(); })));
+
+// Effects belong to the watch. `as` borrows another night for the moment it takes to say which one it is.
+function fire(type, more = {}, as = null) {
+  if (audio.stats()?.scene !== 'watch') { rest(); audio.scene('watch', { night: set.night, look: NIGHTS[set.night - 1].look }); }
+  const s = state(), kept = s.night;
+  if (as) s.night = { ...kept, id: as };
+  event(type, more);
+  s.night = kept;
+}
+const at = () => ({ x: here.x, y: here.y });
+let kind = 'smack';
+const vessel = make('select', { ariaLabel: 'Which vessel', onchange: (e) => { kind = e.target.value; } }, ...KINDS.map((k) => make('option', { value: k, textContent: k })));
+const ship = (type, more = {}) => () => { if (!still || live || film) rest(); const s = still.ships.find((v) => v.id === kind); Object.assign(s, at()); fire(`ship:${type}`, { id: kind, ...at(), ...more }); };
+section('Ships', row(vessel, button('sighted', ship('enter')), button('hailed', ship('hail')), button('follows', ship('follow')), button('loses the light', ship('lose')), button('in danger', ship('danger')), button('strikes', ship('strike', { damage: 1, hazard: 'reef' })),
+  button('collides', ship('collide', { a: 'smack', b: 'steamer' })), button('aground', ship('aground')), button('afloat again', ship('refloat')), button('sinks', ship('sink')), button('home', ship('home', { haven: 'caul', own: true })), button('home, wrong port', ship('home', { haven: 'stell', own: false })), button('lost', ship('lost'))));
+const things = (list) => row(...list.map(([text, type, more, as]) => button(text, () => fire(type, { ...at(), ...more }, as))));
+section('Boats and the lamp', things([['boat away', 'boat:launch', { id: 'boat', souls: 5 }], ['boat home', 'boat:home', { id: 'boat', souls: 5, haven: 'caul' }], ['the cold', 'boat:lost', { id: 'boat', souls: 5 }],
+  ['shutter open', 'lamp:open'], ['shutter shut', 'lamp:shut'], ['starved', 'lamp:starve'], ['recovers', 'lamp:recover'], ['rock seen', 'rock:seen', { id: 'r' }], ['lighting up', 'phase', { phase: 'dusk' }], ['first light', 'phase', { phase: 'dawn' }], ['lamp out', 'phase', { phase: 'over' }]]));
+section('Weather and fire', things([['lightning, near', 'lightning', { x: 15, y: 50, power: 1 }], ['lightning, far', 'lightning', { x: -60, y: 220, power: 1 }], ['gust', 'gust', { dir: 1.2, power: 0.9 }], ['rocket', 'rocket'], ['firework', 'firework', { color: 1 }],
+  ['ice hit', 'ice:hit', { id: 'i0' }], ['ice broken', 'ice:hit', { id: 'i0', broken: true }], ['fire lit ashore', 'wrecker:light', { id: 'w' }], ['wreckers run', 'wrecker:scare', { id: 'w' }]]));
+section('The horn, and what is under the reef', things([['horn, patched', 'horn', { level: 1 }, 5], ['horn, mended', 'horn', { level: 2 }, 8], ['horn, let down', 'horn', { level: 2 }, 10],
+  ['it comes up', 'creature:surface', {}, 8], ['it goes down', 'creature:dive', {}, 8], ['lost (8)', 'creature:call', {}, 8], ['asking (10)', 'creature:call', {}, 10], ['answer (7)', 'creature:answer', { x: 0, y: 14 }, 7], ['answer (10)', 'creature:answer', {}, 10],
+  ['shoves', 'creature:shove', { id: 'smack' }, 8], ['scrapes', 'creature:scrape', {}, 9], ['gate 1', 'creature:gate', { n: 1, x: 36, y: 42 }, 12], ['gate 2', 'creature:gate', { n: 2, x: -32, y: 88 }, 12], ['gate 3', 'creature:gate', { n: 3, x: -2, y: 123 }, 12], ['goes free', 'creature:free', { x: 0, y: 165 }, 12]]));
+section('The Annet Grey, and midnight', things([['she appears', 'ghost:appear', { id: 'ghost' }, 11], ['again', 'ghost:again', { id: 'ghost' }, 11], ['home', 'ghost:home', { id: 'ghost' }, 11], ['midnight (then wait half a minute)', 'midnight', {}, 7]]));
+section('The table', row(...['page', 'pen', 'tick', 'press', 'back', 'stamp', 'place', 'lift', 'rub', 'shutter', 'wind', 'no'].map((n) => button(n, () => audio.ui(n)))));
+
+// The harmonium. Letters on the keyboard work too: a w s e d f t g y h u j k o l p ;
+const LETTERS = 'awsedftgyhujkolp;', keys = make('div', { className: 'keys' }), held = new Map();
+let sharp = false;
+const press = (m, on) => { if (on === held.has(m)) return; if (on) held.set(m, 1); else held.delete(m); keys.children[m - 60].classList.toggle('on', on); audio.key(m, on, m % 12 === 6 && !sharp); };
+for (let m = 60; m <= 76; m++) {
+  const black = [1, 3, 6, 8, 10].includes(m % 12), k = make('button', { type: 'button', className: black ? 'black' : '', textContent: black ? '' : 'CCDDEFFGGAAB'[m % 12], ariaLabel: `key ${m}` });
+  k.onpointerdown = (e) => { k.setPointerCapture(e.pointerId); press(m, true); };
+  k.onpointerup = k.onpointercancel = () => press(m, false);
+  keys.append(k);
+}
+for (const [type, on] of [['keydown', true], ['keyup', false]]) addEventListener(type, (e) => { const i = LETTERS.indexOf(e.key); if (i >= 0 && !e.repeat && !e.ctrlKey && !e.metaKey && !/SELECT|INPUT/.test(e.target.tagName)) press(60 + i, on); });
+section('The parlour (best heard in the day scene)', keys, make('div', { style: 'height:8px' }), row(tick('F sharp speaks', (on) => { sharp = on; }), ...['glass', 'under', 'close'].map((how) => button(`answer: ${how}`, () => audio.answer(how)))));
+
+const volumes = { master: 0.8, music: 0.7, sfx: 0.8, ambience: 0.8 };
+for (const k of Object.keys(volumes)) $('mixer').append(dial(k, volumes[k], (v) => { volumes[k] = v; audio.setVolumes(volumes); }));
+audio.setVolumes(volumes);
+$('duck').onchange = (e) => audio.duck(e.target.checked);
+$('hide').onchange = (e) => (e.target.checked ? audio.suspend() : audio.resume());
+
+// ---- The sea, and the hand on the lamp ---------------------------------------------------------------------------------------------------
+const canvas = $('sea'), g = canvas.getContext('2d'), SPAN = 215;
+const toSea = (e) => { const r = canvas.getBoundingClientRect(); return { x: ((e.clientX - r.left) / r.width - 0.5) * SPAN, y: (1 - (e.clientY - r.top) / r.height) * SPAN - 8 }; };
+let painting = false, laid = null, moved = 0;
+canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); if (live || film) return; Object.assign(here, toSea(e)); Object.assign(still.lamp.aim, here); painting = true; laid = null; moved = 0; };
+canvas.onpointermove = (e) => { if (painting) Object.assign(still.lamp.aim, toSea(e)); };
+canvas.onpointerup = canvas.onpointercancel = () => { if (painting && laid) { event('stroke:end', { id: 'hand' }); event('lamp:shut'); } painting = false; laid = null; };
+
+function hand(dt) { // what js/sim/lamp.js does with a pointer, near enough
+  const L = still.lamp;
+  L.pool.x = damp(L.pool.x, L.aim.x, 9, dt); L.pool.y = damp(L.pool.y, L.aim.y, 9, dt);
+  L.bearing = headingOf(L.pool.x, L.pool.y); L.range = Math.hypot(L.pool.x, L.pool.y);
+  L.burn = damp(L.burn, painting ? 1 : set.burn, 10, dt);
+  if (!painting) return;
+  const p = L.pool;
+  if (!laid) {
+    if (Math.hypot(L.aim.x - p.x, L.aim.y - p.y) > 4 && !moved) return;
+    moved = 1; laid = { ...p, n: 0 };
+    event('lamp:open'); event('stroke:start', { id: 'hand', ...p });
+  } else if (Math.hypot(p.x - laid.x, p.y - laid.y) > 1.6) { laid = { ...p, n: laid.n + 1 }; event('stroke:point', { id: 'hand', ...p, n: laid.n }); still.strokes.push({ ...p }); if (still.strokes.length > 160) still.strokes.shift(); }
+}
+function draw() {
+  const w = canvas.width = canvas.clientWidth * devicePixelRatio, k = w / SPAN, X = (x) => (x / SPAN + 0.5) * w, Y = (y) => w - (y + 8) * k, s = state();
+  canvas.height = w;
+  const dot = (x, y, r, colour) => { g.fillStyle = colour; g.beginPath(); g.arc(X(x), Y(y), r * k, 0, 7); g.fill(); };
+  g.fillStyle = '#0a2a2c'; g.fillRect(0, 0, w, w);
+  for (const h of s.night.hazards) for (const c of h.at) dot(c[0], c[1], c[2], '#143c3e');
+  for (const st of s.strokes) for (const p of st.pts || [st]) dot(p.x, p.y, 1.3, '#a9f5d6');
+  dot(s.lamp.pool.x, s.lamp.pool.y, 5, `rgb(246 240 226 / ${0.1 + 0.4 * s.lamp.burn})`);
+  for (const h of s.night.havens) dot(h.x, h.y, 2.4, '#e8b65a');
+  for (const v of s.ships) if (!['gone', 'home'].includes(v.mode)) dot(v.x, v.y, v.kind === 'liner' ? 3.2 : 2.2, v.danger > 0.5 ? '#e0432d' : '#f6f0e2');
+  if (s.creature) dot(s.creature.x, s.creature.y, 5, 'rgb(169 245 214 / .5)');
+  dot(0, 0, 3, '#f6f0e2');
+  if (s === still) { g.strokeStyle = '#a9f5d6'; g.lineWidth = devicePixelRatio; g.beginPath(); g.arc(X(here.x), Y(here.y), 5 * k, 0, 7); g.stroke(); }
+}
+
+// The meter listens to audio.stream(), which is also the proof that a recorder would hear something.
+let ear = null, samples = null;
+function level() {
+  if (!ear) { const heard = audio.stream(); if (!heard) return 0; const c = new AudioContext(); ear = c.createAnalyser(); ear.fftSize = 2048; samples = new Float32Array(2048); c.createMediaStreamSource(heard).connect(ear); }
+  ear.getFloatTimeDomainData(samples);
+  return Math.sqrt(samples.reduce((a, v) => a + v * v, 0) / samples.length);
+}
+
+let before = performance.now(), shown = 0;
+function frame(now) {
+  const dt = clamp((now - before) / 1000, 0, 0.1), paused = $('duck').checked;
+  before = now;
+  if (!paused) {
+    if (film) {
+      film.at += dt;
+      const until = film.at >= film.long ? Infinity : film.nightAt(film.at);
+      while (film.i < reel.length && film.sim.state.t + reel.dt(film.i) * 0.5 < until) { film.sim.step(reel.dt(film.i), reel.input(film.i)); film.i++; }
+      for (const ev of film.sim.events.splice(0)) audio.event(ev);
+      if (film.at > film.long + 3.5) { rest(); audio.scene('dawn', { night: set.night, again: true }); }
+    } else if (live && !live.sim.state.done) {
+      live.sim.step(dt, live.bot.think(live.sim.state, dt));
+      for (const ev of live.sim.events.splice(0)) audio.event(ev);
+    } else if (!live) { still.t += dt; hand(dt); }
+  }
+  audio.update(paused ? 0 : dt, state());
+  draw();
+  const s = audio.stats();
+  $('meter').firstChild.style.transform = `scaleX(${clamp(1 + (20 * Math.log10(level() + 1e-6)) / 60, 0, 1)})`;
+  if (now - shown > 250 && s) { shown = now; $('said').textContent = `${s.scene}${s.silent ? ', the music resting' : ''}. ${s.voices} voices (most so far ${s.peakVoices}). ${live || film ? `Night ${state().night.id}, ${Math.round(state().t)} of ${state().duration} s, ${state().tally.home} home.` : ''}`; }
+  requestAnimationFrame(frame);
+}
+rest();
+for (const [k, d] of Object.entries(sky)) d.put(still.weather[k]);
+audio.scene('watch', { night: set.night, look: NIGHTS[set.night - 1].look });
+requestAnimationFrame(frame);
+window.__audio = audio;
+window.__ready = true;
+</script>
+</body>
+</html>

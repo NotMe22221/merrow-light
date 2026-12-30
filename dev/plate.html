@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Plates</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=La+Belle+Aurore&display=swap">
+<style>body{margin:0;background:#cfdedd;padding:20px;display:flex;flex-wrap:wrap;gap:20px}canvas{box-shadow:0 2px 10px #0006}</style></head><body>
+<script type="module">window.__ready=false;
+import { createMock, paramsFromUrl } from './mock.js';
+import { createPlateRecorder, drawPlate } from '../js/game/plate.js';
+const q=paramsFromUrl(); await document.fonts.load('27px "La Belle Aurore"');
+for (const n of (q.n||'1').split(',').map(Number)) {
+  const m=createMock({...q}); m.night.id=n; const rec=createPlateRecorder(m.night);
+  for(let i=0;i<180*30;i++){m.step(1/30);for(const e of m.events.splice(0))rec.event(e);rec.sample(m.state);}
+  const plate=rec.finish(); if(q.lost){plate.l[0].x=1;} if(q.fireworks) plate.w=Array.from({length:22},(_,i)=>i%2?120+i*3:(i*37%150)-75);
+  const c=document.createElement('canvas'); const t=performance.now(); drawPlate(c,plate,m.night,m.field,{width:+(q.w||900),dpr:1,caption:q.caption||'25 Dec. 1899. Clear, some snow.'});
+  console.log('plate',n,JSON.stringify(plate).length,'bytes, drawn in',(performance.now()-t).toFixed(0),'ms'); document.body.append(c);
+}
+window.__ready=true;</script></body></html>

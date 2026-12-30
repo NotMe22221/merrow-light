@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Merrow Light</title>
+<meta name="claude:search" content="Merrow Light, a full-screen 3D browser game set at a lighthouse in Christmas week 1899. You aim the lamp by hand; the sea keeps glowing where the beam has burned, and ships follow the glow home through the reefs. Twelve story nights told in a keeper's log, an endless mode and a daily sea. Dark green ocean, bone-white beam, jade glow. Similar to a path-drawing game such as Flight Control, or a light and guiding puzzle game.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Besley:ital,wght@0,400..900;1,400..900&family=La+Belle+Aurore&display=swap">
+<link rel="stylesheet" href="css/ui.css">
+<link rel="stylesheet" href="css/table.css">
+<style>
+html, body { height: 100%; margin: 0; background: #061a1b; color: #ece9dd; overflow: hidden; overscroll-behavior: none; }
+#stage { position: fixed; inset: 0; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+#stage canvas { display: block; width: 100%; height: 100%; }
+#ui { position: fixed; inset: 0; pointer-events: none; }
+#table { position: fixed; inset: 0; pointer-events: none; }
+#table > * { pointer-events: auto; }
+#cloud, #curtain { position: fixed; inset: 0; background: #041314; opacity: 0; pointer-events: none; transition: opacity .45s ease; }
+#cloud { transition: opacity 1.3s ease; }
+#cloud.on, #curtain.on { opacity: 1; }
+#curtain.on { pointer-events: auto; }
+#boot { position: fixed; inset: 0; display: grid; align-content: center; justify-items: start; gap: 14px; padding: 8vw; background: #061a1b; font: 17px/1.5 Besley, Georgia, serif; transition: opacity .7s ease; }
+#boot h1 { font-size: clamp(44px, 9vw, 104px); font-weight: 800; line-height: .95; margin: 0; letter-spacing: -.015em; }
+#boot p { margin: 0; max-width: 34em; color: #b9c6bf; }
+#boot.gone { opacity: 0; pointer-events: none; }
+#boot[hidden] { display: none; }
+#boot a { color: inherit; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js"}}</script>
+</head>
+<body>
+<div id="stage"><canvas id="sea" aria-label="The sea around Merrow Rock at night. Aim the lamp with the pointer or the arrow keys; hold to burn."></canvas><div id="cloud"></div></div>
+<div id="ui"></div>
+<div id="table"></div>
+<div id="curtain"></div>
+<div id="boot" role="status"><h1>Merrow Light</h1><p id="boot-line">Climbing the stair.</p></div>
+<script>
+// Until the game can speak for itself. On a script that could not be fetched, only the script tag itself is told.
+function bootSays(t) { if (!window.__ready) document.getElementById('boot-line').textContent = t; }
+addEventListener('error', function (e) { if (e.error instanceof SyntaxError) bootSays('This browser is too old to read the page. A current Chrome, Edge, Firefox or Safari will.'); });
+</script>
+<noscript><style>#boot-line { display: none; }</style><p id="boot-off" style="position:fixed;left:8vw;bottom:8vw">The page needs JavaScript to draw the sea.</p></noscript>
+<script type="module" src="js/main.js" onerror="bootSays('Part of the page did not arrive. Check the connection and reload it.')"></script>
+<script nomodule>bootSays('This browser is too old to read the page. A current Chrome, Edge, Firefox or Safari will.');</script>
+</body>
+</html>

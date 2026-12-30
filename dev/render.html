@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Merrow Light: render bench</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- The renderer on the fake simulation. Parameters:
+  mode=watch|title|dusk|dawn|day|ending   t=seconds of night   q=low|mid|high|auto   live=1 runs in real time
+  look, sea, fog, rain, snow, moon, aurora, windSpeed, windDir, creature, ice, banks, whirl, wreckers, kinds (see mock.js)
+  warm=seconds to simulate before the first picture   aim=x,y  aimat=s0 (keep the lamp on a ship)  burn=0|1   light=0..1 (day)   safe=top,right,bottom,left
+  ev=type,x,y;type,x,y  events to hand to the view after warming up (a ship's id in place of x for events about her)   run=seconds then drawn at 10 pictures a second
+  streams=1  two currents (the mock has none)   film=1  the still camera
+  For tests: await __step(n, dt) advances and draws; __still(seconds) steps without drawing, then draws one frame. -->
+<style>html,body{margin:0;height:100%;background:#04181a;overflow:hidden}canvas{display:block;width:100vw;height:100vh}
+#s{position:fixed;left:8px;bottom:6px;color:#9db;font:12px ui-monospace,monospace;opacity:.7;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script></head>
+<body><canvas id="c"></canvas><div id="s" hidden></div>
+<script>window.__ready = false;</script>
+<script type="module">
+import { createView } from '../js/render/view.js';
+import { createMock, paramsFromUrl } from './mock.js';
+import { waveHeight } from '../js/core/waves.js';
+
+const P = paramsFromUrl(), canvas = document.getElementById('c'), num = (k, d) => (P[k] === undefined ? d : +P[k]);
+const mode = P.mode || 'watch', mock = createMock(P);
+const view = createView(canvas, { quality: P.q || 'mid', adapt: !!P.live, reducedMotion: !!P.reduced, calmFlashes: !!P.calm });
+let time = 100;
+view.setNight(mock.night, mock.field);
+const fit = () => view.resize(innerWidth, innerHeight, devicePixelRatio);
+fit(); addEventListener('resize', fit);
+if (P.safe) { const [top, right, bottom, left] = P.safe.split(',').map(Number); view.setSafeArea({ top, right, bottom, left }); }
+if (P.aim) { const [x, y] = P.aim.split(',').map(Number); mock.manualAim = true; Object.assign(mock.state.lamp.aim, { x, y }); }
+const follow = P.aimat && mock.state.ships.find((s) => s.id === P.aimat);
+if (follow) mock.manualAim = true;
+if (P.burn !== undefined) mock.manualBurn = !!+P.burn;
+
+// Marks that the mock never makes by itself: danger=id  hail=id  hover=id  (s0, s1, …); the creature's depth=0..1  call=0..1  hurt=0..1
+const force = () => {
+  for (const s of mock.state.ships) { if (P.danger) s.danger = P.danger.split(',').includes(s.id) ? 0.9 : 0; if (s.id === P.hail) s.hail = 0.6; if (s.id === P.hover) view.setHover({ shipId: s.id, x: s.x, y: s.y, active: true }); }
+  const c = mock.state.creature;
+  if (c) for (const k of ['depth', 'call', 'hurt']) if (P[k] !== undefined) c[k] = +P[k];
+};
+const sim = (dt) => { if (follow) Object.assign(mock.state.lamp.aim, { x: follow.x, y: follow.y }); mock.step(dt); force(); for (const e of mock.events.splice(0)) view.event(e); time += dt; };
+if (P.streams) mock.state.currents.push({ x: -14, y: 130, r: 26, dir: 1.6, speed: 1.4 }, { x: 40, y: 60, r: 20, dir: 3.0, speed: 1.4 });
+const draw = (dt) => view.render(mock.state, dt, { mode, time, light: num('light', 1), film: !!P.film });
+const fire = (text) => {
+  for (const part of text.split(';')) {
+    const [type, a, b] = part.split(','), ship = mock.state.ships.find((s) => s.id === a);
+    const ev = { type, t: mock.state.t, x: ship ? ship.x : +(a || 0), y: ship ? ship.y : +(b || 0), id: ship?.id, haven: 'caul', dir: mock.state.weather.windDir, power: 1, level: 1 };
+    if (type === 'rocket') Object.assign(mock.state.rockets, { active: 1, x: ev.x, y: ev.y });
+    if (type === 'ship:sink') ship.sink = 0.3;
+    view.event(ev);
+  }
+};
+window.__still = (seconds = 0, dt = 1 / 30) => { for (let s = 0; s < seconds; s += dt) sim(dt); draw(seconds ? dt : 0); return view.stats; };
+window.__step = (n = 1, dt = 1 / 30) => { for (let i = 0; i < n; i++) { sim(dt); draw(dt); } return view.stats; };
+window.__view = view; window.__mock = mock;
+// The pointer and the picture must agree: project() and pick() are inverses on the calm rounded sea.
+window.__checkPick = (n = 400) => {
+  let worst = 0, tested = 0;
+  for (let i = 0; i < n; i++) {
+    const x = -100 + 200 * ((i * 0.618) % 1), y = -26 + 226 * ((i * 0.381966) % 1), p = view.project(x, y, 0);
+    if (!p.visible) continue;
+    const q = view.pick(p.x, p.y);
+    tested++;
+    worst = Math.max(worst, q ? Math.hypot(q.x - x, q.y - y) : 1e9);
+  }
+  return { tested, worst };
+};
+window.__waveAt = (x, y) => waveHeight(x, y, mock.state.t, mock.state.weather.sea, mock.state.weather.windDir);
+
+if (P.live) {
+  let last = performance.now();
+  canvas.addEventListener('pointermove', (e) => { const p = view.pick(e.clientX, e.clientY); if (p) { mock.manualAim = true; Object.assign(mock.state.lamp.aim, p); } });
+  canvas.addEventListener('pointerdown', () => { mock.manualBurn = true; });
+  addEventListener('pointerup', () => { mock.manualBurn = false; });
+  const s = document.getElementById('s'); s.hidden = false;
+  const loop = (now) => { const dt = Math.min(0.05, (now - last) / 1000); last = now; sim(dt); draw(dt); s.textContent = JSON.stringify(view.stats); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+  window.__ready = true;
+} else {
+  __still(num('warm', 0.5));
+  __step(2, 1 / 30);
+  if (P.ev) fire(P.ev);
+  if (P.run) __step(Math.round(+P.run * 10), 0.1);
+  window.__ready = true;
+}
+</script></body></html>
